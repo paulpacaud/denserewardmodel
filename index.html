@@ -1,1 +1,365 @@
-<!doctype html><title>Dense Reward Models</title><p>Coming soon.</p>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dense Robot Reward Models</title>
+<meta name="description" content="A short survey of dense reward models for robot manipulation: ten models from 2023 to 2026, how they are evaluated, where they fail, and how RoboProgress grounds progress in objects and subtasks.">
+<meta name="author" content="Paul Pacaud">
+<link rel="canonical" href="https://denserewardmodel.com/">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Dense Robot Reward Models: a short survey">
+<meta property="og:description" content="Ten models, three families, one blind spot: most robot reward models do not notice when a task goes wrong.">
+<meta property="og:url" content="https://denserewardmodel.com/">
+<meta property="og:image" content="https://denserewardmodel.com/media/method_poster.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="css/style.css">
+<script>
+  try { const t = localStorage.getItem("theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
+</script>
+</head>
+<body>
+
+<header class="bar">
+  <div class="bar-inner">
+    <a class="brand" href="#top">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 20h18"/><path d="M4 16l4-5 4 3 3-6 2 3 3-5" stroke="#2b6cd4"/></svg>
+      Dense Reward Models
+    </a>
+    <nav aria-label="Sections">
+      <a href="#families">Survey</a>
+      <a href="#evaluation">Evaluation</a>
+      <a href="#roboprogress">RoboProgress</a>
+      <a href="#references">References</a>
+    </nav>
+    <button class="theme" id="theme" type="button" aria-label="Toggle dark mode">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+    </button>
+  </div>
+  <div class="meter" id="meter"></div>
+</header>
+
+<div class="page" id="top">
+<article>
+
+  <p class="kicker">A short survey &middot; December 2026</p>
+  <h1>Dense Robot Reward Models</h1>
+  <p class="dek">How robots learned to score their own progress: ten models from 2023 to 2026, the metric that flattered them, and why the next step is noticing when a task goes wrong.</p>
+  <div class="byline">
+    <span>By <strong><a href="https://paulpacaud.com/">Paul Pacaud</a></strong></span><span class="dot">&middot;</span>
+    <span>Inria &amp; ENS-PSL</span><span class="dot">&middot;</span>
+    <span>8 min read</span>
+  </div>
+
+  <p class="lede">Building a robot that reliably puts a sponge in a microwave is hard. Telling whether it did, and at which moment it went wrong, is easier. Dense reward models are built on that asymmetry: instead of scaling the actor, scale the critic, then let the critic train the actor. This post surveys ten of them.</p>
+
+  <figure>
+    <div class="card"><img src="img/01_setback.png" width="1825" height="1054" alt="A robot almost places a sponge in the microwave, then drops it. True progress falls to 0.33; a model that only learned that later frames mean more progress keeps rising."></div>
+    <figcaption><b>The setback problem.</b> The robot is one frame from success when the sponge slips. True progress drops. A model that only learned &ldquo;later means better&rdquo; keeps climbing (dashed line, illustrative).</figcaption>
+  </figure>
+
+  <!-- ======================================================= 1 -->
+  <h2 id="what"><span class="num">1</span>What is a dense reward model?</h2>
+
+  <p>The simplest feedback for a robot is binary: did the task succeed or not. It is a poor teacher. A robot that grasps the mug and then drops it gets the same zero as one that never moved. A <em>dense</em> reward model gives a signal on every frame instead.</p>
+
+  <div class="box def">
+    <h4>Definition</h4>
+    <p>Given the video so far <span class="m">o<sub>1:t</sub></span> and a language instruction <span class="m">&#8467;</span>, a dense reward model predicts how far along the task is:</p>
+    <div class="eq">p&#770;<sub>t</sub> = f<sub>&theta;</sub>(o<sub>1:t</sub>, &#8467;) &isin; [0, 1] &nbsp;&nbsp; 0 = nothing done, 1 = task complete</div>
+    <p>The reward for a step is the change in progress, so moving backwards is penalized as much as moving forwards is rewarded.</p>
+  </div>
+
+  <p>That one number turns out to be useful in three places:</p>
+  <div class="uses">
+    <div><b>Reinforcement learning</b>A dense reward for online RL, much more informative than a success bit on long tasks.</div>
+    <div><b>Data filtering</b>Keep only the segments of rollouts that make progress, then train with behavior cloning.</div>
+    <div><b>Failure monitoring</b>Flag a run whose progress stalls or drops, while the robot is still running.</div>
+  </div>
+
+  <p>This is the robotics counterpart of reward models and LLM judges for language models, and like them, a policy can only become as good as the reward it is trained on. If the reward cannot see a drop, the policy learns that dropping is fine.</p>
+
+  <!-- ======================================================= 2 -->
+  <h2 id="families"><span class="num">2</span>Ten models, three families</h2>
+
+  <p>The field moved through three ideas in three years. The timeline below places the ten models this post covers.</p>
+
+  <figure>
+    <div class="card"><img src="img/02_timeline.png" width="1684" height="700" alt="Timeline: LIV and RoboCLIP in 2023, GVL in late 2024, ReWiND in 2025, then RoboReward, TOPReward, Robometer, RynnValue, Robo-Dopamine 2.0 and RoboProgress in 2026."></div>
+    <figcaption><b>From similarity to prompting to dedicated progress models.</b> Positions follow the first preprint and are approximate. 2026 is crowded.</figcaption>
+  </figure>
+
+  <h3>Family 1: embedding similarity</h3>
+  <p><span class="model">LIV</span><sup class="cite"><a href="#ref-1">1</a></sup> learns a joint embedding of images and language from videos, so that the distance between the current frame and the instruction acts as a value. <span class="model">RoboCLIP</span><sup class="cite"><a href="#ref-2">2</a></sup> scores a rollout by its similarity to a single demonstration video or text description in the space of a pretrained video-language model. Both are cheap and need no reward labels, but similarity in a global embedding is too coarse to separate a firm grasp from a near miss.</p>
+
+  <h3>Family 2: prompting a large VLM</h3>
+  <p><span class="model">GVL</span><sup class="cite"><a href="#ref-3">3</a></sup> showed that a frontier VLM can estimate per-frame progress in context, provided the frames are shuffled so it cannot simply read progress off their order. GVL also introduced <em>Value-Order Correlation</em> (VOC), the metric most later papers report. <span class="model">TOPReward</span><sup class="cite"><a href="#ref-4">4</a></sup> skips text generation altogether and reads progress from the VLM&rsquo;s token probabilities, with no training. Zero-shot rewards transfer to any task, but on hard, out-of-domain cases they remain well behind trained models (Section&nbsp;3).</p>
+
+  <h3>Family 3: trained progress models</h3>
+  <p>This is where most of 2026 went. Each fine-tunes a VLM on robot videos with progress-like supervision; they differ mainly in where the supervision comes from.</p>
+  <ul>
+    <li><span class="model">ReWiND</span><sup class="cite"><a href="#ref-5">5</a></sup> trains a language-conditioned reward from a small set of demonstrations and synthesizes &ldquo;failures&rdquo; by playing videos backwards and pairing them with mismatched instructions.</li>
+    <li><span class="model">RoboReward</span><sup class="cite"><a href="#ref-6">6</a></sup> fine-tunes a general-purpose VLM on real robot videos augmented with counterfactual and temporally clipped examples (about 45k videos).</li>
+    <li><span class="model">Robometer</span><sup class="cite"><a href="#ref-7">7</a></sup> scales trajectory-level learning to more than a million videos by ranking pairs of concatenated trajectories alongside frame-level progress.</li>
+    <li><span class="model">RynnValue</span><sup class="cite"><a href="#ref-8">8</a></sup> learns a value foundation model from temporal distance between frames, on more than 1.6 million videos.</li>
+    <li><span class="model">Robo-Dopamine 2.0</span><sup class="cite"><a href="#ref-9">9</a></sup> conditions on the full history and adds out-of-distribution awareness to a process reward model (about 100k videos).</li>
+    <li><span class="model ours">RoboProgress</span><sup class="cite"><a href="#ref-10">10</a></sup> grounds each frame in the relevant object and the current subtask before predicting progress, and trains on physically simulated failures (Section&nbsp;4).</li>
+  </ul>
+
+  <div class="tbl">
+    <table>
+      <thead><tr><th>Model</th><th>Venue</th><th>Family</th><th>Supervision</th><th class="n">Train videos</th></tr></thead>
+      <tbody>
+        <tr><td>LIV<sup class="cite"><a href="#ref-1">1</a></sup></td><td>ICML&nbsp;2023</td><td><span class="fam e">similarity</span></td><td>Language-image contrastive value learning on video</td><td class="n">&ndash;</td></tr>
+        <tr><td>RoboCLIP<sup class="cite"><a href="#ref-2">2</a></sup></td><td>NeurIPS&nbsp;2023</td><td><span class="fam e">similarity</span></td><td>None: pretrained video-language encoder, one demo</td><td class="n">0</td></tr>
+        <tr><td>GVL<sup class="cite"><a href="#ref-3">3</a></sup></td><td>ICLR&nbsp;2025</td><td><span class="fam z">zero-shot</span></td><td>None: in-context prompting on shuffled frames</td><td class="n">0</td></tr>
+        <tr><td>TOPReward<sup class="cite"><a href="#ref-4">4</a></sup></td><td>arXiv&nbsp;2026</td><td><span class="fam z">zero-shot</span></td><td>None: VLM token probabilities</td><td class="n">0</td></tr>
+        <tr><td>ReWiND<sup class="cite"><a href="#ref-5">5</a></sup></td><td>CoRL&nbsp;2025</td><td><span class="fam t">trained</span></td><td>Demos + rewound videos + mismatched instructions</td><td class="n">small</td></tr>
+        <tr><td>RoboReward<sup class="cite"><a href="#ref-6">6</a></sup></td><td>arXiv&nbsp;2026</td><td><span class="fam t">trained</span></td><td>Counterfactual and temporally clipped examples</td><td class="n">45k</td></tr>
+        <tr><td>Robometer<sup class="cite"><a href="#ref-7">7</a></sup></td><td>RSS&nbsp;2026</td><td><span class="fam t">trained</span></td><td>Trajectory-pair ranking + progress</td><td class="n">1M+</td></tr>
+        <tr><td>RynnValue<sup class="cite"><a href="#ref-8">8</a></sup></td><td>arXiv&nbsp;2026</td><td><span class="fam t">trained</span></td><td>Temporal distance between frames</td><td class="n">1.6M+</td></tr>
+        <tr><td>Robo-Dopamine&nbsp;2.0<sup class="cite"><a href="#ref-9">9</a></sup></td><td>arXiv&nbsp;2026</td><td><span class="fam t">trained</span></td><td>History-conditioned, OOD-aware process reward</td><td class="n">100k+</td></tr>
+        <tr class="us"><td>RoboProgress<sup class="cite"><a href="#ref-10">10</a></sup></td><td>arXiv&nbsp;2026</td><td><span class="fam o">trained + grounding</span></td><td>Dense labels on simulated physical failures + real videos; object and subtask grounding</td><td class="n">80k</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <!-- ======================================================= 3 -->
+  <h2 id="evaluation"><span class="num">3</span>The blind spot: failures</h2>
+
+  <p>Almost every paper above reports strong numbers, and most of those numbers are honest. The problem is <em>where</em> they are measured.</p>
+
+  <div class="box warn">
+    <h4>A metric that a clock can pass</h4>
+    <p>VOC is the correlation between predicted progress and time, computed on successful videos. On a successful video, progress always increases. A &ldquo;model&rdquo; that ignores the pixels and outputs <span class="m">t / T</span> would score almost perfectly. A benchmark made only of successes measures time, not progress.</p>
+  </div>
+
+  <p>Training data has the same bias. Large robot datasets are mostly successful demonstrations; failures are rare and usually carry a single label at the end, with no indication of <em>when</em> things went wrong. Rewinding a video or swapping its instruction helps, but a rewound video is not a failure: no object falls, no gripper closes on air, no new physical event happens.</p>
+
+  <p>To test whether a model notices setbacks, you need failed and suboptimal executions with progress labels on every frame, and metrics that score decreases as well as increases. RoboProgBench-OOD<sup class="cite"><a href="#ref-10">10</a></sup> provides 1,094 held-out trajectories (598 successful, 141 suboptimal, 355 failed), mostly from real robots, labeled by hand. It is scored with three metrics:</p>
+  <ul>
+    <li><b>Kendall&rsquo;s &tau;<sub>a</sub></b>: does the final predicted progress rank successful &gt; suboptimal &gt; failed runs of the same task?</li>
+    <li><b>VOC*</b>: VOC computed separately on rising and falling segments of the true progress, with falling segments negated, then averaged. A clock scores well on the first half only.</li>
+    <li><b>Progress Transition Accuracy (PTA)</b>: is the sign of each frame-to-frame change correct, with increases and decreases weighted equally?</li>
+  </ul>
+
+  <figure>
+    <div class="card"><img src="img/03_voc_trap.png" width="2039" height="1070" alt="Dumbbell chart: every model scores between 0.58 and 0.96 on standard VOC but between 0.13 and 0.58 on VOC* with failures. Robometer drops from 0.95 to 0.31, RoboReward from 0.90 to 0.29."></div>
+    <figcaption><b>Same models, two metrics.</b> Grey: VOC on successful videos (RBM-EVAL-OOD). Red: VOC* on RoboProgBench-OOD, where failures count. Robometer goes from 0.95 to 0.31 and RoboReward from 0.90 to 0.29.</figcaption>
+  </figure>
+
+  <div class="tbl">
+    <table>
+      <thead>
+        <tr><th>Model</th><th>Backbone</th><th class="n">Videos</th><th class="n">VOC (RBM)</th><th class="n">&tau;<sub>a</sub></th><th class="n">VOC*</th><th class="n">PTA</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>TOPReward</td><td>Qwen3-VL-4B</td><td class="n">0</td><td class="n">0.58</td><td class="n">0.34</td><td class="n drop">0.13</td><td class="n">0.49</td></tr>
+        <tr><td>GVL</td><td>Opus 5</td><td class="n">0</td><td class="n">0.82</td><td class="n">0.42</td><td class="n">0.43</td><td class="n">0.68</td></tr>
+        <tr><td>RoboReward-8B</td><td>Qwen3-VL-8B</td><td class="n">45k</td><td class="n">0.90</td><td class="n">0.47</td><td class="n drop">0.29</td><td class="n drop">0.38</td></tr>
+        <tr><td>Robo-Dopamine 2.0-8B</td><td>Qwen3-VL-8B</td><td class="n">100k+</td><td class="n">0.79</td><td class="n">0.66</td><td class="n">0.42</td><td class="n">0.60</td></tr>
+        <tr><td>Robometer-4B</td><td>Qwen3-VL-4B</td><td class="n">1M+</td><td class="n">0.95</td><td class="n">0.67</td><td class="n drop">0.31</td><td class="n">0.65</td></tr>
+        <tr><td>RynnValue-4B</td><td>Qwen3-VL-4B</td><td class="n">1.6M+</td><td class="n">0.74</td><td class="n">0.55</td><td class="n">0.41</td><td class="n">0.67</td></tr>
+        <tr><td>RynnValue-8B</td><td>Qwen3-VL-8B</td><td class="n">1.6M+</td><td class="n">0.82</td><td class="n">0.54</td><td class="n">0.33</td><td class="n">0.57</td></tr>
+        <tr class="us"><td>RoboProgress-4B</td><td>Qwen3-VL-4B</td><td class="n">80k</td><td class="n best">0.96</td><td class="n best">0.81</td><td class="n best">0.58</td><td class="n best">0.78</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="tnote">&tau;<sub>a</sub>, VOC* and PTA on RoboProgBench-OOD; VOC on RBM-EVAL-OOD. Numbers from the RoboProgress paper<sup class="cite"><a href="#ref-10">10</a></sup>, Table&nbsp;2.</p>
+
+  <h3>More data is not the answer</h3>
+  <p>The usual response is to scale: more videos, bigger backbones. On unseen trajectories, the link between training-set size and ranking quality is weak. RynnValue trains on 1.6M videos and ranks unseen runs worse than Robo-Dopamine 2.0 with 100k.</p>
+
+  <figure>
+    <div class="card"><img src="img/04_scale.png" width="1810" height="988" alt="Scatter plot of training videos (log scale) against Kendall's tau on RoboProgBench-OOD. No clear trend; RoboProgress reaches 0.81 with 80k videos, Robometer 0.67 with 1M, RynnValue 0.54 with 1.6M."></div>
+    <figcaption><b>Volume is not the bottleneck.</b> Training videos against how well each model ranks successful, suboptimal and failed trajectories it has never seen. Dashed lines are zero-shot models.</figcaption>
+  </figure>
+
+  <p>Two things seem to limit these models more than volume. The first is <em>what the data contains</em>: almost no failures with dense labels. The second is <em>where the model looks</em>: a successful grasp and a missed grasp produce nearly the same image, and the difference sits in a few pixels around the gripper. In RoboProgBench-OOD, the manipulated object covers about 1.1% of the frame on average, which a VLM looking at the whole scene at low resolution can easily miss.</p>
+
+  <!-- ======================================================= 4 -->
+  <h2 id="roboprogress"><span class="num">4</span>Spotlight: RoboProgress</h2>
+
+  <p class="disclosure">Disclosure: I am the first author of RoboProgress, so weigh this section accordingly. Every number below comes from the paper<sup class="cite"><a href="#ref-10">10</a></sup>, and the comparisons use the same evaluation for all models.</p>
+
+  <p>RoboProgress attacks both limits at once: it changes where the model looks, and it changes what the model learns from.</p>
+
+  <h3>Look closer, then judge</h3>
+  <p>Before predicting progress, a Qwen3-VL-4B model answers three small questions for every frame, each through a dedicated token:</p>
+  <ol>
+    <li><b>Which object matters?</b> An object token predicts the box of the task-relevant object.</li>
+    <li><b>What does it look like up close?</b> The frozen vision encoder re-encodes a tight crop of that box and a 2.5&times; context crop, each pooled into 3&times;3 region tokens.</li>
+    <li><b>Which step are we in?</b> A subtask token is aligned with the text embedding of the current primitive (approach, grasp, place&hellip;).</li>
+  </ol>
+  <p>A final progress token then reads all of this under causal attention over the video so far, and predicts progress as a distribution over ten bins plus a task-completion logit.</p>
+
+  <figure>
+    <div class="card"><video src="media/method.mp4" poster="media/method_poster.jpg" width="1600" height="600" autoplay muted loop playsinline preload="metadata" aria-label="Animation: RoboProgress grounds the object, zooms in, identifies the subtask, then predicts progress"></video></div>
+    <figcaption><b>The RoboProgress pipeline.</b> Object grounding, zoom-in, subtask grounding, then progress. The grounding is what lets the model separate a near miss from a grasp.</figcaption>
+  </figure>
+
+  <h3>Real failures, simulated at scale</h3>
+  <p>The second ingredient is data. Instead of faking failures, RoboProgress <em>causes</em> them in simulation. Expert demonstrations are replayed, verified, and then perturbed at the right moment: open the gripper during transport (slip), offset a grasp, place the object in the wrong spot, interrupt a state change before it completes, or grab the wrong object. Because the simulator knows exactly when and how much progress was lost, every frame gets a dense label.</p>
+
+  <figure>
+    <div class="card"><video src="media/dataset_synth.mp4" poster="media/dataset_synth_poster.jpg" width="1600" height="490" autoplay muted loop playsinline preload="metadata" aria-label="Animation: a verified replay, a perturbed rollout where the onion slips, and the resulting dense progress labels that fall to zero"></video></div>
+    <figcaption><b>Failure synthesis.</b> A verified replay, the same scene with a perturbation (the onion slips), and the dense progress label that falls back when the object returns to the table.</figcaption>
+  </figure>
+
+  <p>The resulting <b>RoboProgBench</b> training split has 25k simulated trajectories (12.6k successes, 12.4k physical failures) across 14 simulators, 681 tasks and 8 robots, combined with about 55k real robot and human videos, all annotated automatically with subtasks and object boxes. That is 80k videos in total, 12 to 20 times fewer than Robometer or RynnValue.</p>
+
+  <h3>What it buys</h3>
+  <p>Each ingredient adds up. Starting from the same backbone trained on real data only, on RoboProgBench-OOD:</p>
+  <div class="tbl narrow">
+    <table>
+      <thead><tr><th>Configuration</th><th class="n">&tau;<sub>a</sub></th><th class="n">VOC*</th><th class="n">PTA</th></tr></thead>
+      <tbody>
+        <tr><td>Real data only</td><td class="n">0.65</td><td class="n">0.17</td><td class="n">0.58</td></tr>
+        <tr><td>+ simulated failures</td><td class="n">0.70</td><td class="n">0.48</td><td class="n">0.73</td></tr>
+        <tr><td>+ random frame sampling</td><td class="n">0.76</td><td class="n">0.50</td><td class="n">0.73</td></tr>
+        <tr><td>+ subtask grounding</td><td class="n">0.77</td><td class="n">0.54</td><td class="n">0.76</td></tr>
+        <tr><td>+ object grounding</td><td class="n">0.79</td><td class="n">0.55</td><td class="n">0.77</td></tr>
+        <tr class="us"><td>+ region zoom-in (full model)</td><td class="n best">0.81</td><td class="n best">0.58</td><td class="n best">0.78</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>Simulated failures nearly triple VOC* (0.17 &rarr; 0.48): this is the single largest jump, and it is a data effect. Grounding then adds steady gains on all three metrics.</p>
+
+  <p>Against the other models, RoboProgress is first on every progress metric of the three benchmarks tested, including the existing ones built on successes. It also detects failures zero-shot, by thresholding its final progress and completion score:</p>
+
+  <div class="tbl narrow">
+    <table>
+      <thead><tr><th>Model</th><th class="n">RoboFAC BalAcc</th><th class="n">F1</th><th class="n">ViFailBack BalAcc</th><th class="n">F1</th></tr></thead>
+      <tbody>
+        <tr><td>Robo-Dopamine 2.0-8B</td><td class="n">0.65</td><td class="n">0.53</td><td class="n">0.66</td><td class="n">0.51</td></tr>
+        <tr><td>RynnValue-8B</td><td class="n">0.52</td><td class="n">0.11</td><td class="n">0.78</td><td class="n">0.74</td></tr>
+        <tr><td>Robometer-4B</td><td class="n">0.80</td><td class="n">0.81</td><td class="n">0.88</td><td class="n">0.87</td></tr>
+        <tr><td>RoboReward-8B</td><td class="n">0.81</td><td class="n">0.82</td><td class="n">0.61</td><td class="n">0.38</td></tr>
+        <tr class="us"><td>RoboProgress-4B</td><td class="n best">0.90</td><td class="n best">0.90</td><td class="n best">0.94</td><td class="n best">0.94</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3>Does it make robots better?</h3>
+  <p>A reward model is a tool, so the real test is policy learning.</p>
+  <figure>
+    <div class="card"><img src="img/05_downstream.png" width="1864" height="949" alt="Left: online RL on 10 unseen LIBERO tasks, success rises from 37% to 63.1% with sparse success, 66.5% with Robometer and 73.2% with RoboProgress. Right: advantage-filtered BC on a real UR5, 52% expert-only, 55% with Robometer, 70% with RoboProgress."></div>
+    <figcaption><b>Left:</b> online RL of &pi;<sub>0</sub> on 10 unseen LIBERO tasks (DSRL, 10 seeds). <b>Right:</b> &pi;<sub>0.5</sub> on a real UR5 trained on rollout segments selected by each reward model (3 tasks, 20 trials each).</figcaption>
+  </figure>
+  <ul>
+    <li><b>Online RL in simulation.</b> Success goes from 37.0% to 73.2% with RoboProgress as the reward, above Robometer (66.5%) and above the ground-truth sparse success signal (63.1%): dense feedback beat a perfect but sparse one.</li>
+    <li><b>Data filtering on a real robot.</b> Keeping only rollout chunks with high predicted progress gain reaches 70% success, against 55% with Robometer and 52% with expert demonstrations only. About two thirds of the kept chunks come from <em>failed</em> rollouts: a failure often gets the first half of the task right, and a good reward model can tell which half.</li>
+  </ul>
+
+  <!-- ======================================================= 5 -->
+  <h2 id="open"><span class="num">5</span>Open problems</h2>
+
+  <p><b>Failure data is the main lever.</b> The gap between models is mostly a data gap: many successes, few failures with dense labels. Collecting failures on real robots is slow and hard to label, so they will have to be generated. Simulation gives exact labels for free today; video world models that can roll out plausible bad futures from a real scene are the natural next source. Real failures remain the gold standard, which is why community efforts such as <a href="https://oopsie-data.com/">Oopsie</a>, which collects the failed rollouts that labs already produce during evaluation, matter.</p>
+
+  <p><b>Benchmarks must score setbacks.</b> A benchmark built only on successes cannot tell a reward model from a clock. Current progress benchmarks are also small: RBM-EVAL-OOD has 571 trajectories, ManiRewardBench 653 and RoboProgBench-OOD about 1,100, on a handful of tasks and robots. That is enough to expose a problem, not to rank close models with confidence.</p>
+
+  <p><b>Seeing is not sensing.</b> All ten models use vision and language, almost always from a single camera. A slip that can be felt before it is seen will fool them. Multi-view input, proprioception and touch are the obvious next inputs.</p>
+
+  <p><b>Rewards will be exploited.</b> Once a reward model drives RL, the policy searches for its blind spots. Robustness to adversarial or unusual rollouts, not just accuracy on held-out videos, will decide which models are safe to optimize against.</p>
+
+  <h2 id="takeaways"><span class="num">6</span>Takeaways</h2>
+  <ol class="takeaways">
+    <li>Dense reward models went from embedding similarity (2023) to zero-shot VLMs (2024) to trained progress models (2025&ndash;2026).</li>
+    <li>Standard VOC on successful videos rewards monotonic predictions; when failures count, scores of 0.9+ fall to 0.1&ndash;0.4.</li>
+    <li>Scaling success videos does not fix this. Dense failure data and looking at the right pixels do.</li>
+    <li>RoboProgress combines simulated physical failures with object and subtask grounding, and leads on progress estimation, failure detection, online RL and real-robot data filtering with 80k training videos.</li>
+  </ol>
+
+  <div class="links">
+    <a href="https://arxiv.org/abs/2612.10013"><svg viewBox="0 0 24 24"><path d="M6 2h9l5 5v15H6zM14 3.5V8h4.5"/></svg>RoboProgress paper</a>
+    <a href="https://www.di.ens.fr/willow/research/roboprogress/"><svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm6.9 6h-3a15 15 0 0 0-1.4-4.1A8 8 0 0 1 18.9 8zM12 4.1c.8 1.1 1.5 2.4 1.9 3.9h-3.8c.4-1.5 1.1-2.8 1.9-3.9zM4.3 14a8 8 0 0 1 0-4h3.4a16 16 0 0 0 0 4zm.8 2h3a15 15 0 0 0 1.4 4.1A8 8 0 0 1 5.1 16zm3-8h-3a8 8 0 0 1 4.4-4.1A15 15 0 0 0 8.1 8zM12 19.9c-.8-1.1-1.5-2.4-1.9-3.9h3.8c-.4 1.5-1.1 2.8-1.9 3.9zM14.3 14H9.7a14 14 0 0 1 0-4h4.6a14 14 0 0 1 0 4zm.2 6.1a15 15 0 0 0 1.4-4.1h3a8 8 0 0 1-4.4 4.1zm1.8-6.1a16 16 0 0 0 0-4h3.4a8 8 0 0 1 0 4z"/></svg>Project page</a>
+    <a href="https://github.com/paulpacaud/roboprogress"><svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 0 0-3.2 19.5c.5.1.7-.2.7-.5v-1.8c-2.8.6-3.4-1.3-3.4-1.3-.5-1.2-1.1-1.5-1.1-1.5-.9-.6.1-.6.1-.6 1 .1 1.5 1 1.5 1 .9 1.5 2.4 1.1 2.9.8.1-.7.4-1.1.6-1.3-2.2-.3-4.6-1.1-4.6-5a3.9 3.9 0 0 1 1-2.7 3.6 3.6 0 0 1 .1-2.7s.8-.3 2.8 1a9.6 9.6 0 0 1 5 0c1.9-1.3 2.8-1 2.8-1 .5 1.4.2 2.4.1 2.7a3.9 3.9 0 0 1 1 2.7c0 3.9-2.4 4.7-4.6 5 .4.3.7.9.7 1.9V21c0 .3.2.6.7.5A10 10 0 0 0 12 2z"/></svg>Code</a>
+    <a href="https://huggingface.co/paulpacaud/RoboProgress-Qwen3VL-4B"><svg viewBox="0 0 24 24"><path d="M12 2 3 7v10l9 5 9-5V7zm0 2.3 6.6 3.7L12 11.7 5.4 8zM5 9.7l6 3.4v6.6l-6-3.3zm8 10v-6.6l6-3.4v6.7z"/></svg>Model</a>
+    <a href="https://huggingface.co/datasets/paulpacaud/RoboticRewardModels-Benchmarks"><svg viewBox="0 0 24 24"><path d="M12 3C7 3 3 4.6 3 6.5v11C3 19.4 7 21 12 21s9-1.6 9-3.5v-11C21 4.6 17 3 12 3zm0 2c4.2 0 7 1.2 7 1.5S16.2 8 12 8 5 6.8 5 6.5 7.8 5 12 5zm7 12.4c-.3.4-3 1.6-7 1.6s-6.7-1.2-7-1.6V15c1.6.9 4.2 1.4 7 1.4s5.4-.5 7-1.4zm0-4.5c-.3.4-3 1.6-7 1.6s-6.7-1.2-7-1.6V9c1.6.9 4.2 1.4 7 1.4s5.4-.5 7-1.4z"/></svg>Benchmarks</a>
+  </div>
+
+  <!-- ======================================================= refs -->
+  <h2 id="references">References</h2>
+  <ol class="refs">
+    <li id="ref-1"><b>LIV</b>: Language-Image Representations and Rewards for Robotic Control. Y. J. Ma et al. ICML 2023. <a href="https://arxiv.org/abs/2306.00958">arXiv:2306.00958</a></li>
+    <li id="ref-2"><b>RoboCLIP</b>: One Demonstration is Enough to Learn Robot Policies. S. Sontakke et al. NeurIPS 2023. <a href="https://arxiv.org/abs/2310.07899">arXiv:2310.07899</a></li>
+    <li id="ref-3"><b>GVL</b>: Vision Language Models are In-Context Value Learners. Y. J. Ma et al. ICLR 2025. <a href="https://arxiv.org/abs/2411.04549">arXiv:2411.04549</a></li>
+    <li id="ref-4"><b>TOPReward</b>: Token Probabilities as Hidden Zero-Shot Rewards for Robotics. S. Chen et al. 2026. <a href="https://arxiv.org/abs/2602.19313">arXiv:2602.19313</a></li>
+    <li id="ref-5"><b>ReWiND</b>: Language-Guided Rewards Teach Robot Policies without New Demonstrations. J. Zhang et al. CoRL 2025. <a href="https://arxiv.org/abs/2505.10911">arXiv:2505.10911</a></li>
+    <li id="ref-6"><b>RoboReward</b>: General-Purpose Vision-Language Reward Models for Robotics. T. Lee et al. 2026. <a href="https://arxiv.org/abs/2601.00675">arXiv:2601.00675</a></li>
+    <li id="ref-7"><b>Robometer</b>: Scaling General-Purpose Robotic Reward Models via Trajectory Comparisons. A. Liang et al. RSS 2026. <a href="https://arxiv.org/abs/2603.02115">arXiv:2603.02115</a></li>
+    <li id="ref-8"><b>RynnValue</b>: Scaling Robotic Value Foundation Models with Temporal Distance. D. Huang et al. 2026. <a href="https://arxiv.org/abs/2608.09853">arXiv:2608.09853</a></li>
+    <li id="ref-9"><b>Robo-Dopamine 2.0</b>: History-Conditioned and OOD-Aware Process Reward Modeling for Robotic Manipulation. Y. Xu et al. 2026. <a href="https://arxiv.org/abs/2608.15680">arXiv:2608.15680</a></li>
+    <li id="ref-10"><b>RoboProgress</b>: Dense Reward Prediction with Spatio-Temporal Reasoning. P. Pacaud, M. B&ouml;hle, J. Marrie, J. A. Lopetegui Gonzalez, C. Schmid, S. Chen. 2026. <a href="https://arxiv.org/abs/2612.10013">arXiv:2612.10013</a></li>
+  </ol>
+
+  <h3>Cite the main paper</h3>
+<pre class="bib">@article{pacaud2026roboprogress,
+  title   = {RoboProgress: Dense Reward Prediction with Spatio-Temporal Reasoning},
+  author  = {Pacaud, Paul and Bohle, Moritz and Marrie, Juliette and
+             Lopetegui Gonzalez, Javier Alejandro and Schmid, Cordelia and Chen, Shizhe},
+  journal = {arXiv preprint arXiv:2612.10013},
+  year    = {2026}
+}</pre>
+
+</article>
+
+<aside class="toc" aria-label="Table of contents">
+  <div class="sticky">
+    <h4>Contents</h4>
+    <ol id="toc">
+      <li><a href="#what">What is a dense reward model?</a></li>
+      <li><a href="#families">Ten models, three families</a></li>
+      <li><a href="#evaluation">The blind spot: failures</a></li>
+      <li><a href="#roboprogress">Spotlight: RoboProgress</a></li>
+      <li><a href="#open">Open problems</a></li>
+      <li><a href="#takeaways">Takeaways</a></li>
+      <li><a href="#references">References</a></li>
+    </ol>
+    <div class="reward" aria-hidden="true">
+      <div class="lab">READING PROGRESS p&#770;<sub>t</sub></div>
+      <div class="val" id="pval">0.00</div>
+      <div class="track"><div class="fill" id="pfill"></div></div>
+      <div class="note">Scroll back up and it drops. As it should.</div>
+    </div>
+  </div>
+</aside>
+</div>
+
+<footer>
+  denserewardmodel.com &middot; Written by Paul Pacaud &middot; Numbers from the RoboProgress paper (arXiv:2612.10013) unless stated
+</footer>
+
+<script>
+(function () {
+  const root = document.documentElement;
+  document.getElementById("theme").addEventListener("click", function () {
+    const dark = root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+    root.dataset.theme = dark ? "light" : "dark";
+    try { localStorage.setItem("theme", root.dataset.theme); } catch (e) {}
+  });
+
+  const meter = document.getElementById("meter");
+  const pval = document.getElementById("pval");
+  const pfill = document.getElementById("pfill");
+  const links = Array.from(document.querySelectorAll("#toc a"));
+  const sections = links.map(function (a) { return document.querySelector(a.getAttribute("href")); });
+
+  function onScroll() {
+    const max = document.documentElement.scrollHeight - innerHeight;
+    const p = max > 0 ? Math.min(1, Math.max(0, scrollY / max)) : 0;
+    meter.style.width = (p * 100) + "%";
+    pval.textContent = p.toFixed(2);
+    pfill.style.width = (p * 100) + "%";
+    let current = 0;
+    sections.forEach(function (s, i) { if (s && s.getBoundingClientRect().top < 140) current = i; });
+    links.forEach(function (a, i) { a.classList.toggle("on", i === current && scrollY > 200); });
+  }
+  addEventListener("scroll", onScroll, { passive: true });
+  addEventListener("resize", onScroll);
+  onScroll();
+})();
+</script>
+</body>
+</html>
